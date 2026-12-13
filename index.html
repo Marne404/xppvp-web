@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0, viewport-fit=cover">
+<title>XP PvP</title>
+<style>
+html, body {
+	margin: 0;
+	padding: 0;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: #1b2a4a;
+	touch-action: none;
+	-webkit-user-select: none;
+	-moz-user-select: none;
+	-ms-user-select: none;
+	user-select: none;
+	-webkit-touch-callout: none;
+	-webkit-tap-highlight-color: transparent;
+}
+#canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+	outline: none;
+}
+#loader {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 22px;
+	background: radial-gradient(circle at 50% 45%, #35508a, #1b2a4a 70%);
+	font-family: "Arial Rounded MT Bold", "Trebuchet MS", Arial, sans-serif;
+	color: #fff;
+	z-index: 2;
+	transition: opacity 0.3s;
+}
+#loader h1 {
+	margin: 0;
+	font-size: clamp(26px, 5vw, 54px);
+	text-align: center;
+	letter-spacing: 1px;
+	-webkit-text-stroke: 2px #1d1d1d;
+	paint-order: stroke fill;
+	text-shadow: 0 4px 0 #1d1d1d;
+}
+#bar {
+	width: min(420px, 70vw);
+	height: 26px;
+	border: 4px solid #0b141c;
+	border-radius: 14px;
+	background: #0b141c;
+	overflow: hidden;
+}
+#fill {
+	width: 0%;
+	height: 100%;
+	background: #57e6c4;
+	transition: width 0.15s;
+}
+#notice {
+	display: none;
+	max-width: 80vw;
+	padding: 12px 18px;
+	border-radius: 10px;
+	background: #e83b3b;
+	border: 3px solid #1d1d1d;
+	text-align: center;
+}
+</style>
+<script>
+// iOS can leave the AudioContext "interrupted"/"suspended" after the app was
+// backgrounded. Keep track of every context Godot creates and resume it on the
+// next user gesture (a visibilitychange listener alone is not enough).
+(function () {
+	const Base = window.AudioContext || window.webkitAudioContext;
+	if (!Base) return;
+	const contexts = [];
+	class TrackedAudioContext extends Base {
+		constructor(...args) {
+			super(...args);
+			contexts.push(this);
+		}
+	}
+	window.AudioContext = TrackedAudioContext;
+	if (window.webkitAudioContext) window.webkitAudioContext = TrackedAudioContext;
+	const resumeAll = () => {
+		for (const ctx of contexts) {
+			if (ctx.state !== 'running' && ctx.state !== 'closed') {
+				ctx.resume().catch(() => {});
+			}
+		}
+	};
+	['touchend', 'click', 'keydown', 'pointerup'].forEach((ev) => window.addEventListener(ev, resumeAll, true));
+})();
+
+// Keep the host page from scrolling or opening menus while playing.
+window.addEventListener('wheel', (e) => e.preventDefault(), { passive: false });
+window.addEventListener('keydown', (e) => {
+	if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'Space', 'PageUp', 'PageDown'].includes(e.key) || e.code === 'Space') {
+		e.preventDefault();
+	}
+});
+window.addEventListener('contextmenu', (e) => e.preventDefault());
+</script>
+<script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
+<script>
+// Thin wrapper around the CrazyGames SDK v3 that Godot talks to through
+// JavaScriptBridge. Every call is guarded so the game also runs without the SDK.
+window.CGBridge = (function () {
+	let sdk = null;
+	let adblock = false;
+	let adblockAsked = 0; // (ms: the SDK's detection is asked again now and then)
+	const askAdblock = () => {
+		adblockAsked = Date.now();
+		try {
+			sdk.ad.hasAdblock().then((r) => { adblock = !!r; }).catch(() => {});
+		} catch (e) { /* ignore */ }
+	};
+	let noSave = false; // (a guest just logged in: the guest's state must not be saved over the account's)
+	let login = false; // (... the game asks for it and reloads its save, without a page reload)
+	let loaded = false; // (loadingStop once per page: not again when the game restarts its scene)
+	let settings = null; // (the newest game settings from the SDK's listener)
+	const keyLabels = {};
+	// Real key labels for the user's layout (e.g. ZQSD on AZERTY), where supported.
+	try {
+		if (navigator.keyboard && navigator.keyboard.getLayoutMap) {
+			navigator.keyboard.getLayoutMap().then((map) => {
+				['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyF', 'KeyQ', 'KeyR'].forEach((code) => {
+					const v = map.get(code);
+					if (v) keyLabels[code] = v.toUpperCase();
+				});
+			}).catch(() => {});
+		}
+	} catch (e) { /* not available in this context */ }
+	const safe = (fn, fallback) => {
+		try { return fn(); } catch (e) { return fallback; }
+	};
+	// Anonymous play stats (1.0.7, Telemetry in the game): ByteBrew's web SDK
+	// (bytebrew.js = npm bytebrew-web-sdk 1.0.1, MIT), loaded only when the
+	// game turns the stats on; events before it is ready wait in a queue.
+	let bb = null;
+	let bbLoading = false;
+	let bbOff = false;
+	let bbQueue = [];
+	const bbSend = (name, p) => safe(() => bb.newCustomEvent(name, p));
+	return {
+		trackInit(appId, key, version) {
+			// real keys only on crazygames.com (not localhost, not elsewhere);
+			// the debug command tmon uses the test keys, its requests are caught
+			if (appId !== 'test_app' && !(sdk && sdk.environment === 'crazygames')) return;
+			bbOff = false;
+			if (bb) { safe(() => bb.restartTracking()); return; }
+			if (bbLoading) return;
+			bbLoading = true;
+			const s = document.createElement('script');
+			s.src = 'bytebrew.js';
+			s.async = true;
+			s.onload = () => {
+				bbLoading = false;
+				try {
+					const B = (window.ByteBrewSDK && window.ByteBrewSDK.ByteBrew) || window.ByteBrew;
+					B.initializeByteBrew(appId, key, version);
+					bb = B;
+					if (bbOff) { safe(() => bb.stopTracking()); bbQueue = []; return; }
+					bbQueue.splice(0).forEach(([n, p]) => bbSend(n, p));
+				} catch (e) {
+					console.warn('stats', e);
+					bbQueue = [];
+				}
+			};
+			s.onerror = () => { bbLoading = false; bbQueue = []; };
+			document.head.appendChild(s);
+		},
+		track(name, json) {
+			if (bbOff) return;
+			let p = {};
+			try { p = JSON.parse(json) || {}; } catch (e) { /* no params */ }
+			if (bb) bbSend(name, p);
+			else if (bbLoading && bbQueue.length < 100) bbQueue.push([name, p]);
+		},
+		trackStop() {
+			bbOff = true;
+			bbQueue = [];
+			safe(() => bb && bb.stopTracking());
+		},
+		async init() {
+			if (!window.CrazyGames || !window.CrazyGames.SDK) return;
+			try {
+				await Promise.race([
+					window.CrazyGames.SDK.init(),
+					new Promise((_, reject) => setTimeout(() => reject(new Error('SDK init timeout')), 6000)),
+				]);
+				sdk = window.CrazyGames.SDK;
+				askAdblock();
+				// muteAudio (the site's mute) can change while playing; the game
+				// asks isMuted() twice a second
+				try {
+					sdk.game.addSettingsChangeListener((s) => { settings = s; });
+				} catch (e) { /* no listener in this SDK */ }
+				// a guest who logs in mid-game: the account's progress counts (the
+				// Data module loads it, or moves the guest's save over if the
+				// account has none) - so no more saves of the guest's state until
+				// the game has reloaded its save in place (CrazyGames QA: no page
+				// reload, no second loadingStart/loadingStop)
+				try {
+					let wasUser = null;
+					sdk.user.getUser().then((u) => { wasUser = u; }).catch(() => {});
+					sdk.user.addAuthListener((user) => {
+						if (user && !wasUser) {
+							noSave = true;
+							login = true;
+						}
+						wasUser = user;
+					});
+				} catch (e) { /* no user module here */ }
+			} catch (e) {
+				console.warn('CrazyGames SDK not available:', e);
+			}
+		},
+		environment() { return safe(() => (sdk ? sdk.environment : 'none'), 'none'); },
+		loadingStart() { if (!loaded) safe(() => sdk && sdk.game.loadingStart()); },
+		loadingStop() {
+			if (loaded) return;
+			loaded = true;
+			safe(() => sdk && sdk.game.loadingStop());
+		},
+		// a guest logged in (true once); the game then compares its save and
+		// calls allowSave() when it holds the account's state
+		takeLogin() {
+			const l = login;
+			login = false;
+			return l;
+		},
+		allowSave() { noSave = false; },
+		gameplayStart() { safe(() => sdk && sdk.game.gameplayStart()); },
+		gameplayStop() { safe(() => sdk && sdk.game.gameplayStop()); },
+		happytime() { safe(() => sdk && sdk.game.happytime()); },
+		// the weekly leaderboard (only for invited games): the score AES-GCM
+		// encrypted with the key CrazyGames gives (base64), then submitScore
+		async score(n, keyB64) {
+			try {
+				const lb = sdk && sdk.leaderboards;
+				if (!lb || typeof lb.submitScore !== 'function' || !keyB64) return;
+				const raw = Uint8Array.from(atob(keyB64), (c) => c.charCodeAt(0));
+				const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+				const iv = crypto.getRandomValues(new Uint8Array(12));
+				const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(String(n))));
+				const all = new Uint8Array(iv.length + ct.length);
+				all.set(iv); all.set(ct, iv.length);
+				await lb.submitScore({ encryptedScore: btoa(String.fromCharCode(...all)), score: n });
+			} catch (e) { console.warn('score', e); }
+		},
+		// how far the player is (0-100): CrazyGames tells returning players about updates
+		progress(p) { safe(() => { const g = sdk && sdk.game; if (g && typeof g.reportGameCompletedPercentage === 'function') g.reportGameCompletedPercentage(p); }); },
+		isMuted() { return safe(() => { const s = settings || (sdk && sdk.game.settings); return !!(s && s.muteAudio); }, false); },
+		locale() {
+			return safe(() => (sdk && sdk.user.systemInfo && sdk.user.systemInfo.locale), null) || navigator.language || 'en';
+		},
+		// the system's name for the play stats ("ChromeOS" for a Chromebook)
+		osName() {
+			const n = safe(() => sdk && sdk.user.systemInfo && sdk.user.systemInfo.os && sdk.user.systemInfo.os.name, null);
+			if (n) return String(n);
+			const ua = navigator.userAgent || '';
+			if (/CrOS/.test(ua)) return 'ChromeOS';
+			if (/Android/.test(ua)) return 'Android';
+			if (/iPhone|iPad|iPod/.test(ua)) return 'iOS';
+			if (/Windows/.test(ua)) return 'Windows';
+			if (/Mac OS X/.test(ua)) return 'macOS';
+			if (/Linux/.test(ua)) return 'Linux';
+			return 'other';
+		},
+		deviceType() {
+			const t = safe(() => sdk && sdk.user.systemInfo && sdk.user.systemInfo.device.type, null);
+			if (t) return t;
+			return (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ? 'mobile' : 'desktop';
+		},
+		dataGet(key) {
+			const v = safe(() => (sdk && sdk.data ? sdk.data.getItem(key) : undefined), undefined);
+			if (v !== undefined) return v;
+			return safe(() => window.localStorage.getItem(key), null);
+		},
+		dataSet(key, value) {
+			if (noSave) return;
+			if (safe(() => { if (sdk && sdk.data) { sdk.data.setItem(key, value); return true; } return false; }, false)) return;
+			safe(() => window.localStorage.setItem(key, value));
+		},
+		keyLabel(code) { return keyLabels[code] || null; },
+		// (the detection may finish late or change: asked again every 5 s; the
+		// game polls this twice a second)
+		hasAdblock() {
+			if (sdk && Date.now() - adblockAsked > 5000) askAdblock();
+			return adblock;
+		},
+		// Safe-area insets (CrazyGames app: notches, rounded corners) in CSS px.
+		safeArea() {
+			const probe = document.getElementById('safe-probe');
+			if (!probe) return '0,0,0,0';
+			const cs = getComputedStyle(probe);
+			return [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map((v) => parseFloat(v) || 0).join(',');
+		},
+		cssWidth() { return window.innerWidth; },
+		// Video ad of `type` ("rewarded" or "midgame"); `cb` receives "started", "finished" or "error:<code>".
+		// The game ignores late and duplicate events itself (one id per request); here every
+		// call into the game is guarded, so a throwing callback can never break the SDK.
+		requestAd(type, cb) {
+			const send = (ev) => { try { cb(ev); } catch (e) { console.warn('ad callback failed', e); } };
+			if (!sdk) { send('error:nosdk'); return; }
+			try {
+				sdk.ad.requestAd(type, {
+					adStarted: () => send('started'),
+					adFinished: () => send('finished'),
+					adError: (e) => {
+						if (e && e.code === 'adblock') adblock = true;
+						send('error:' + ((e && e.code) || 'other'));
+					},
+				});
+			} catch (e) {
+				send('error:other');
+			}
+		},
+		requestRewarded(cb) { window.CGBridge.requestAd('rewarded', cb); },
+		gameReady() {
+			const loader = document.getElementById('loader');
+			if (loader) {
+				loader.style.opacity = '0';
+				setTimeout(() => loader.remove(), 350);
+			}
+			window.CGBridge.loadingStop();
+		},
+	};
+})();
+</script>
+<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+</head>
+<body>
+<div id="safe-probe" style="position:absolute;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);"></div>
+<canvas id="canvas" tabindex="0">Your browser does not support the canvas tag.</canvas>
+<noscript>Your browser does not support JavaScript.</noscript>
+<div id="loader">
+	<h1>XP PvP</h1>
+	<div id="bar"><div id="fill"></div></div>
+	<div id="notice"></div>
+</div>
+<script src="index.js"></script>
+<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":5303684,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_THREADS_ENABLED = false;
+(async function () {
+	const fill = document.getElementById('fill');
+	const notice = document.getElementById('notice');
+	const canvas = document.getElementById('canvas');
+	const showError = (err) => {
+		console.error(err);
+		notice.textContent = (err && err.message) ? err.message : String(err);
+		notice.style.display = 'block';
+	};
+	canvas.addEventListener('pointerdown', () => canvas.focus());
+
+	await window.CGBridge.init();
+	window.CGBridge.loadingStart();
+
+	const missing = Engine.getMissingFeatures({ threads: GODOT_THREADS_ENABLED });
+	if (missing.length !== 0) {
+		showError(new Error('Your browser is missing features needed for this game:\n' + missing.join('\n')));
+		return;
+	}
+	const engine = new Engine(GODOT_CONFIG);
+	engine.startGame({
+		onProgress(current, total) {
+			if (current > 0 && total > 0) {
+				fill.style.width = Math.min(100, (current / total) * 100).toFixed(1) + '%';
+			}
+		},
+	}).then(() => {
+		fill.style.width = '100%';
+		canvas.focus();
+	}, showError);
+})();
+</script>
+</body>
+</html>
+
