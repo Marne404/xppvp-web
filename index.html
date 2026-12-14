@@ -108,6 +108,8 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('contextmenu', (e) => e.preventDefault());
 </script>
+<!-- anonymous play stats (ByteBrew): loading, crashes, leaving; the game adds its own events -->
+<script src="stats.js"></script>
 <script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
 <script>
 // Thin wrapper around the CrazyGames SDK v3 that Godot talks to through
@@ -141,54 +143,7 @@ window.CGBridge = (function () {
 	const safe = (fn, fallback) => {
 		try { return fn(); } catch (e) { return fallback; }
 	};
-	// Anonymous play stats (1.0.7, Telemetry in the game): ByteBrew's web SDK
-	// (bytebrew.js = npm bytebrew-web-sdk 1.0.1, MIT), loaded only when the
-	// game turns the stats on; events before it is ready wait in a queue.
-	let bb = null;
-	let bbLoading = false;
-	let bbOff = false;
-	let bbQueue = [];
-	const bbSend = (name, p) => safe(() => bb.newCustomEvent(name, p));
 	return {
-		trackInit(appId, key, version) {
-			// real keys only on crazygames.com (not localhost, not elsewhere);
-			// the debug command tmon uses the test keys, its requests are caught
-			if (appId !== 'test_app' && !(sdk && sdk.environment === 'crazygames')) return;
-			bbOff = false;
-			if (bb) { safe(() => bb.restartTracking()); return; }
-			if (bbLoading) return;
-			bbLoading = true;
-			const s = document.createElement('script');
-			s.src = 'bytebrew.js';
-			s.async = true;
-			s.onload = () => {
-				bbLoading = false;
-				try {
-					const B = (window.ByteBrewSDK && window.ByteBrewSDK.ByteBrew) || window.ByteBrew;
-					B.initializeByteBrew(appId, key, version);
-					bb = B;
-					if (bbOff) { safe(() => bb.stopTracking()); bbQueue = []; return; }
-					bbQueue.splice(0).forEach(([n, p]) => bbSend(n, p));
-				} catch (e) {
-					console.warn('stats', e);
-					bbQueue = [];
-				}
-			};
-			s.onerror = () => { bbLoading = false; bbQueue = []; };
-			document.head.appendChild(s);
-		},
-		track(name, json) {
-			if (bbOff) return;
-			let p = {};
-			try { p = JSON.parse(json) || {}; } catch (e) { /* no params */ }
-			if (bb) bbSend(name, p);
-			else if (bbLoading && bbQueue.length < 100) bbQueue.push([name, p]);
-		},
-		trackStop() {
-			bbOff = true;
-			bbQueue = [];
-			safe(() => bb && bb.stopTracking());
-		},
 		async init() {
 			if (!window.CrazyGames || !window.CrazyGames.SDK) return;
 			try {
@@ -223,6 +178,7 @@ window.CGBridge = (function () {
 				console.warn('CrazyGames SDK not available:', e);
 			}
 		},
+		sdk() { return sdk; },
 		environment() { return safe(() => (sdk ? sdk.environment : 'none'), 'none'); },
 		loadingStart() { if (!loaded) safe(() => sdk && sdk.game.loadingStart()); },
 		loadingStop() {
@@ -262,7 +218,7 @@ window.CGBridge = (function () {
 		locale() {
 			return safe(() => (sdk && sdk.user.systemInfo && sdk.user.systemInfo.locale), null) || navigator.language || 'en';
 		},
-		// the system's name for the play stats ("ChromeOS" for a Chromebook)
+		// the system's name ("ChromeOS" for a Chromebook)
 		osName() {
 			const n = safe(() => sdk && sdk.user.systemInfo && sdk.user.systemInfo.os && sdk.user.systemInfo.os.name, null);
 			if (n) return String(n);
@@ -332,6 +288,7 @@ window.CGBridge = (function () {
 				setTimeout(() => loader.remove(), 350);
 			}
 			window.CGBridge.loadingStop();
+			if (window.XPStats) window.XPStats.load('ready');
 		},
 	};
 })();
@@ -351,20 +308,23 @@ window.CGBridge = (function () {
 </div>
 <script src="index.js"></script>
 <script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":12101672,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":12157148,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 (async function () {
 	const fill = document.getElementById('fill');
 	const notice = document.getElementById('notice');
 	const canvas = document.getElementById('canvas');
+	const stats = window.XPStats;
 	const showError = (err) => {
 		console.error(err);
+		if (stats) stats.fail((err && err.message) || err);
 		notice.textContent = (err && err.message) ? err.message : String(err);
 		notice.style.display = 'block';
 	};
 	canvas.addEventListener('pointerdown', () => canvas.focus());
 
 	await window.CGBridge.init();
+	if (stats) stats.init(window.CGBridge.sdk(), '0.11.0'); // (tools/build.sh puts the version in)
 	window.CGBridge.loadingStart();
 
 	const missing = Engine.getMissingFeatures({ threads: GODOT_THREADS_ENABLED });
@@ -373,10 +333,19 @@ const GODOT_THREADS_ENABLED = false;
 		return;
 	}
 	const engine = new Engine(GODOT_CONFIG);
+	if (stats) stats.load('engine');
 	engine.startGame({
+		onPrintError(...args) {
+			console.error(...args);
+			if (stats) stats.engineError(args.join(' '));
+		},
+		onExit(code) {
+			if (stats) stats.fail('engine exit ' + code);
+		},
 		onProgress(current, total) {
 			if (current > 0 && total > 0) {
 				fill.style.width = Math.min(100, (current / total) * 100).toFixed(1) + '%';
+				if (stats && current >= total) stats.load('files');
 			}
 		},
 	}).then(() => {
