@@ -149,8 +149,10 @@ window.XPStats = (function () {
 		return safe(() => window.matchMedia('(orientation: portrait) and (pointer: coarse)').matches, false);
 	}
 
+	// (and the whole session in numbers: kills, deaths, clicks, seconds in the lobby ...)
 	function leave(how) {
-		send('leave', Object.assign({ how, why: why() }, snapshot()));
+		send('leave', Object.assign({ how, why: why(), help: num('help') }, snapshot()));
+		if (ctx.sum) send('total', Object.assign({ how, act_sec: active }, ctx.sum));
 	}
 
 	function beat(end) {
@@ -258,6 +260,17 @@ window.XPStats = (function () {
 		if (Math.floor(active) % 5 === 0) beat(false);
 	}, 1000);
 
+	// The frame gets another shape: full screen, a turned phone.
+	document.addEventListener('fullscreenchange', () => send('fullscreen', { on: !!document.fullscreenElement, place: ctx.place || 'none' }));
+	let wide = innerWidth > innerHeight;
+	window.addEventListener('resize', () => {
+		const now = innerWidth > innerHeight;
+		if (now !== wide) send('turned', { to: now ? 'landscape' : 'portrait', place: ctx.place || 'none' });
+		wide = now;
+	});
+	// The mouse is free again although nobody asked for it (Esc, another window).
+	document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement && ctx.place === 'fight' && !document.hidden) send('mouse_free', { life_sec: num('life_sec') }); });
+
 	// Phones start the game upright: how many turn it, and how fast.
 	function watchRotate() {
 		if (!portrait()) return;
@@ -291,6 +304,7 @@ window.XPStats = (function () {
 				n: who.n > 20 ? '20_up' : String(who.n).padStart(2, '0'), days: days(who.first, Date.now()), since: who.last ? days(who.last, Date.now()) : 'first',
 				os: safe(() => sys.os.name, '') || 'unknown', browser: safe(() => sys.browser.name, '') || 'unknown', lang: (nav.language || 'xx').slice(0, 2),
 				orient: innerHeight > innerWidth ? 'portrait' : 'landscape', size: innerWidth < 700 ? '1_small' : innerWidth < 1100 ? '2_medium' : '3_large', dpr: Math.round((window.devicePixelRatio || 1) * 10),
+				hour: new Date().getHours(), wday: new Date().getDay(), frame: window.top !== window, pointer: safe(() => (window.matchMedia('(pointer: coarse)').matches ? 'coarse' : 'fine'), ''),
 				cores: nav.hardwareConcurrency || 0, ram: nav.deviceMemory || 0, net: safe(() => nav.connection.effectiveType, '') || 'unknown',
 			});
 			reportCrash();
