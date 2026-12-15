@@ -1,4 +1,4 @@
-// Anonymous play stats of XP PvP (ByteBrew, CrazyGames' analytics partner;
+// Anonymous play stats of Skyfall.io (ByteBrew, CrazyGames' analytics partner;
 // bytebrew.js = npm bytebrew-web-sdk 1.0.1, MIT, unchanged).
 // It runs next to the game, not inside it: so it also sees the loading, a game
 // that hangs or crashes, and the moment a player leaves. The game
