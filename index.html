@@ -26,6 +26,12 @@ html, body {
 	height: 100%;
 	outline: none;
 }
+@font-face {
+	font-family: "Block";
+	src: url("BlockFont.ttf");
+}
+/* the loading page: a sky of pixels with islands and people falling (tools/make_loading.py), clouds that drift by,
+   the logo out of blocks, a bar out of blocks, tips in the font of the game */
 #loader {
 	position: absolute;
 	inset: 0;
@@ -33,35 +39,60 @@ html, body {
 	flex-direction: column;
 	align-items: center;
 	justify-content: center;
-	gap: 22px;
-	background: radial-gradient(circle at 50% 45%, #35508a, #1b2a4a 70%);
-	font-family: "Arial Rounded MT Bold", "Trebuchet MS", Arial, sans-serif;
+	gap: clamp(14px, 3.2vh, 30px);
+	background: #4fa6f0 url("loading_sky.png") center / cover no-repeat;
+	image-rendering: pixelated;
+	font-family: "Block", "Trebuchet MS", Arial, sans-serif;
 	color: #fff;
 	z-index: 2;
+	overflow: hidden;
 	transition: opacity 0.3s;
 }
-#loader h1 {
-	margin: 0;
-	font-size: clamp(26px, 5vw, 54px);
-	text-align: center;
-	letter-spacing: 1px;
-	-webkit-text-stroke: 2px #1d1d1d;
-	paint-order: stroke fill;
-	text-shadow: 0 4px 0 #1d1d1d;
+#clouds {
+	position: absolute;
+	inset: 0;
+	background: url("loading_clouds.png") 0 0 / auto 100% repeat-x;
+	image-rendering: pixelated;
+	animation: drift 70s linear infinite;
+	pointer-events: none;
+}
+@keyframes drift {
+	to { background-position: -355.6vh 0; }
+}
+#logo {
+	position: relative;
+	width: min(72vw, 640px);
+	image-rendering: pixelated;
+	filter: drop-shadow(0 6px 0 rgba(20, 20, 28, 0.35));
+	animation: bob 3.2s ease-in-out infinite;
+}
+@keyframes bob {
+	50% { transform: translateY(-8px); }
 }
 #bar {
-	width: min(420px, 70vw);
-	height: 26px;
-	border: 4px solid #0b141c;
-	border-radius: 14px;
-	background: #0b141c;
-	overflow: hidden;
+	position: relative;
+	width: min(460px, 70vw);
+	height: 24px;
+	border: 4px solid #14141c;
+	background: #22283a;
+	box-shadow: 0 5px 0 rgba(20, 20, 28, 0.35);
 }
 #fill {
 	width: 0%;
 	height: 100%;
-	background: #57e6c4;
+	background:
+		repeating-linear-gradient(90deg, transparent 0 20px, rgba(20, 20, 28, 0.35) 20px 23px),
+		linear-gradient(#e6f8ff 0 28%, #6fc4ff 28% 72%, #3a96e6 72% 100%);
 	transition: width 0.15s;
+}
+#tip {
+	position: relative;
+	min-height: 1.2em;
+	max-width: 86vw;
+	font-size: clamp(12px, 2.1vh, 20px);
+	text-align: center;
+	text-shadow: 2px 0 #14141c, -2px 0 #14141c, 0 2px #14141c, 0 -2px #14141c, 2px 2px #14141c, -2px 2px #14141c, 2px -2px #14141c, -2px -2px #14141c;
+	transition: opacity 0.25s;
 }
 #notice {
 	display: none;
@@ -302,13 +333,15 @@ window.CGBridge = (function () {
 <canvas id="canvas" tabindex="0">Your browser does not support the canvas tag.</canvas>
 <noscript>Your browser does not support JavaScript.</noscript>
 <div id="loader">
-	<h1>Skyfall.io</h1>
+	<div id="clouds"></div>
+	<img id="logo" src="logo.png" alt="Skyfall.io">
 	<div id="bar"><div id="fill"></div></div>
+	<div id="tip">Every hit gives XP - every level a better sword</div>
 	<div id="notice"></div>
 </div>
 <script src="index.js"></script>
 <script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":5931712,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":5937324,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 (async function () {
 	const fill = document.getElementById('fill');
@@ -322,9 +355,18 @@ const GODOT_THREADS_ENABLED = false;
 		notice.style.display = 'block';
 	};
 	canvas.addEventListener('pointerdown', () => canvas.focus());
+	const tips = ['Every hit gives XP - every level a better sword', 'Fall from the sky into a new world', 'Take revenge: it pays double',
+		'Vote for the next map on the island in the sky', 'Open chests for skins, hats and swords', 'Duck when the train whistles'];
+	const tip = document.getElementById('tip');
+	let tipN = 0;
+	const tipTimer = setInterval(() => {
+		if (!document.getElementById('loader')) return clearInterval(tipTimer);
+		tip.style.opacity = '0';
+		setTimeout(() => { tipN = (tipN + 1) % tips.length; tip.textContent = tips[tipN]; tip.style.opacity = '1'; }, 250);
+	}, 2600);
 
 	await window.CGBridge.init();
-	if (stats) stats.init(window.CGBridge.sdk(), '0.18.3'); // (tools/build.sh puts the version in)
+	if (stats) stats.init(window.CGBridge.sdk(), '0.18.4'); // (tools/build.sh puts the version in)
 	window.CGBridge.loadingStart();
 
 	const missing = Engine.getMissingFeatures({ threads: GODOT_THREADS_ENABLED });
