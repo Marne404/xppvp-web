@@ -149,10 +149,15 @@ window.XPStats = (function () {
 		return safe(() => window.matchMedia('(orientation: portrait) and (pointer: coarse)').matches, false);
 	}
 
-	// (and the whole session in numbers: kills, deaths, clicks, seconds in the lobby ...)
+	// (and the whole session in numbers: kills, deaths, clicks, seconds in the lobby ...; the map he leaves, since when he is
+	// there, whether he wanted it, kills and deaths and when, what he got there and what happened; every part of the aim
+	// help; the device, how fast it ran and how it is set)
 	function leave(how) {
 		send('leave', Object.assign({ how, why: why(), help: num('help') }, snapshot()));
 		if (ctx.sum) send('total', Object.assign({ how, act_sec: active }, ctx.sum));
+		if (ctx.here && ctx.here.map !== undefined) send('leave_map', Object.assign({ how }, ctx.here));
+		if (ctx.aim) send('leave_aim', Object.assign({ how }, ctx.aim));
+		if (ctx.device) send('leave_device', Object.assign({ how, act_sec: active, heap: heap() }, ctx.device));
 	}
 
 	function beat(end) {
